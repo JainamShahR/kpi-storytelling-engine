@@ -1,12 +1,15 @@
 """Generate the synthetic KPI dataset and the injected-anomaly answer key.
 
 WHAT
-    Writes two CSV files to `data/`:
+    Writes three CSV files to `data/`:
 
     * `kpi_data.csv` - two years of daily revenue and orders for every
       region x product x channel combination (4 x 4 x 3 = 48 series per day).
     * `injected_anomalies.csv` - the answer key: every anomaly deliberately
       planted in the data, with its dates, segment, size and business cause.
+    * `business_notes.csv` - short operational notes, the "evidence" that
+      retrieval searches: one matching note for ~70% of the anomalies, plus
+      unrelated distractor notes every 5-7 days.
 
 WHY
     Real company data never comes with a list of the "true" anomalies, so there
@@ -23,6 +26,12 @@ HOW
 
     Then every injected anomaly multiplies the revenue and orders of the
     matching rows and dates by (1 + pct_change).
+
+    Notes are filled in from templates. Each cause has several phrasings with
+    synonyms ("delivery delays", "shipment backlog", "logistics partner
+    issues"), so retrieval cannot just match the cause label word for word.
+    The `anomaly_id` column links a note to its anomaly for EVALUATION ONLY -
+    retrieval must never read it.
 
 ASSUMPTIONS
     - The three dimensions are independent: every region has the same product
@@ -48,6 +57,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import (
+    BUSINESS_NOTES_PATH,
     CHANNELS,
     DATA_DIR,
     DIMENSIONS,
@@ -147,6 +157,275 @@ ANSWER_KEY_COLUMNS = [
     "anomaly_id", "start_date", "end_date", "dimension", "category",
     "second_dimension", "second_category", "pct_change", "direction",
     "cause", "has_note", "is_demo",
+]
+
+# ---------------------------------------------------------------------------
+# Business notes - the "evidence" that retrieval searches
+# ---------------------------------------------------------------------------
+
+#: A matching note is dated inside the anomaly period or up to 2 days before it
+#: (problems are often reported as they start).
+NOTE_LEAD_DAYS = 2
+#: One distractor note every 5-7 days.
+DISTRACTOR_GAP_DAYS = (5, 7)
+#: A distractor dated within this many days of an anomaly never mentions that
+#: anomaly's segment, so it stays an "unrelated event" (3 = the default
+#: RETRIEVAL_WINDOW_DAYS).
+DISTRACTOR_CLEARANCE_DAYS = 3
+
+NOTE_COLUMNS = [
+    "note_id", "date", "region", "product", "channel", "topic", "description", "anomaly_id",
+]
+
+#: How each cause is reported. Two phrasings per cause, deliberately using
+#: synonyms rather than the cause label, so retrieval is not a word-for-word
+#: lookup. Placeholders are filled with the anomaly's segment.
+NOTE_TEMPLATES: dict[str, list[tuple[str, str]]] = {
+    # Region declines
+    "distributor disruption": [
+        ("Distributor delivery delays",
+         "Our main distributor in the {region} region reports a shortage of trucks; "
+         "store deliveries are running behind schedule."),
+        ("Logistics partner issues",
+         "The logistics partner serving {region} has a shipment backlog, and several "
+         "stores received only partial orders."),
+    ],
+    "severe weather disruption": [
+        ("Storm closures",
+         "Heavy storms across the {region} region forced early store closures and kept "
+         "many shoppers at home."),
+        ("Flooding",
+         "Flooding in parts of {region} closed roads and several stores for the day."),
+    ],
+    "regional logistics delays": [
+        ("Transport bottleneck",
+         "Road works on the main freight route into {region} are slowing down "
+         "replenishment for all stores."),
+        ("Late replenishment",
+         "Trucks to {region} stores are arriving late because of a carrier staffing "
+         "problem; shelves are partly empty."),
+    ],
+    "warehouse system outage": [
+        ("Warehouse IT outage",
+         "The warehouse management system for {region} went down and outgoing orders "
+         "could not be picked."),
+        ("Distribution centre systems down",
+         "A server failure at the {region} distribution centre stopped order processing "
+         "for most of the day."),
+    ],
+    # Region increases
+    "regional marketing campaign": [
+        ("Regional ad campaign",
+         "A radio and billboard campaign started across the {region} region this week."),
+        ("Local media push",
+         "Marketing launched a social media push aimed at customers in {region}."),
+    ],
+    "local festival promotion": [
+        ("Festival offers",
+         "Stores in {region} are running special offers for the local festival."),
+        ("Festival season",
+         "{region} is celebrating its regional festival; store visits and basket sizes "
+         "are up."),
+    ],
+    "new store openings": [
+        ("New stores opened",
+         "Two new stores opened in the {region} region with opening-week discounts."),
+        ("Store launch",
+         "Grand opening event for the new flagship store in {region}."),
+    ],
+    # Product declines
+    "inventory shortage": [
+        ("Stock shortage",
+         "{product} is out of stock in many locations after a supplier delay."),
+        ("Supply problem",
+         "The supplier reported a production problem; replenishment of {product} is "
+         "limited this week."),
+    ],
+    "price increase": [
+        ("Price change",
+         "List prices for {product} went up this week following higher input costs."),
+        ("New price list",
+         "A new, higher price point for {product} took effect; some customers are "
+         "switching to alternatives."),
+    ],
+    "supplier quality recall": [
+        ("Product recall",
+         "Some batches of {product} were withdrawn from sale after a supplier quality "
+         "issue."),
+        ("Quality hold",
+         "Sales of {product} are paused while the supplier investigates a quality "
+         "complaint."),
+    ],
+    # Product increases
+    "marketing campaign": [
+        ("Product campaign",
+         "A new advertising campaign for {product} went live on TV and social media."),
+        ("Campaign launch",
+         "Marketing started a promotion featuring {product} across all channels."),
+    ],
+    "limited-time discount": [
+        ("Discount offer", "{product} is on a limited-time discount this week."),
+        ("Price promotion", "A short price promotion on {product} started today."),
+    ],
+    "competitor stock-out": [
+        ("Competitor supply issue",
+         "A major competitor has run out of its rival product, and customers are "
+         "switching to {product}."),
+        ("Market opportunity",
+         "Shortages at competitors are driving extra demand for {product}."),
+    ],
+    # Online
+    "website outage": [
+        ("Website outage",
+         "The online shop was unavailable for several hours because of a hosting failure."),
+        ("Site downtime",
+         "Customers could not reach the website after a faulty software release; it was "
+         "rolled back in the evening."),
+    ],
+    "payment gateway failure": [
+        ("Payment errors",
+         "The payment provider had an outage and many Online checkouts failed at the "
+         "payment step."),
+        ("Checkout failures",
+         "Card payments on the website were declined for most of the day because of a "
+         "gateway problem."),
+    ],
+    "online flash sale": [
+        ("Flash sale", "A two-day flash sale started on the website."),
+        ("Website deals", "Online-only deals were featured on the homepage this week."),
+    ],
+    "email marketing campaign": [
+        ("Email campaign",
+         "A newsletter with personalised offers was sent to all online customers."),
+        ("Customer mailing",
+         "Marketing emailed a discount code to the online customer base."),
+    ],
+    # Retail
+    "store traffic decline": [
+        ("Lower footfall",
+         "Fewer visitors in Retail stores this week; store managers mention a new "
+         "competitor nearby."),
+        ("Store visits down",
+         "Retail store traffic counters show fewer shoppers than usual."),
+    ],
+    "store renovation closures": [
+        ("Store renovations",
+         "Several Retail stores closed temporarily for renovation work."),
+        ("Refit closures", "Store refits have cut Retail opening hours this week."),
+    ],
+    "in-store promotion": [
+        ("In-store offers",
+         "Retail stores launched buy-one-get-one offers at the checkout."),
+        ("Store promotion",
+         "A weekend in-store promotion is drawing more shoppers to Retail locations."),
+    ],
+    "festive promotion": [
+        ("Festive deals",
+         "Retail stores are running festive season deals with extended opening hours."),
+        ("Holiday promotion",
+         "Holiday gift offers went live in all Retail stores."),
+    ],
+    # Partner
+    "partner system integration failure": [
+        ("Partner integration issue",
+         "Orders from Partner resellers are failing because of an API integration error."),
+        ("Partner ordering problem",
+         "A data feed failure is blocking order uploads from Partner accounts."),
+    ],
+    "partner contract dispute": [
+        ("Partner dispute",
+         "Two large Partner accounts paused orders while contract terms are renegotiated."),
+        ("Reseller negotiations",
+         "A pricing disagreement has put orders from key Partner resellers on hold."),
+    ],
+    "partner onboarding": [
+        ("New partners",
+         "Several new Partner resellers were onboarded and placed their first orders."),
+        ("Partner expansion",
+         "The Partner network grew this week with new distribution agreements."),
+    ],
+    "partner bulk order": [
+        ("Bulk order", "A large Partner account placed an unusually big bulk order."),
+        ("Large reseller purchase",
+         "A major Partner reseller restocked ahead of its own promotion."),
+    ],
+    # Region x product pairs
+    "regional distributor disruption": [
+        ("Distributor problem",
+         "The distributor handling {product} in the {region} region reports delivery "
+         "delays."),
+        ("Regional supply gap",
+         "Shipments of {product} to {region} stores are stuck at the distribution centre."),
+    ],
+    "local stock-out": [
+        ("Local stock-out", "{product} has sold out in most {region} stores."),
+        ("Empty shelves",
+         "Store managers in {region} report empty shelves for {product}."),
+    ],
+    "regional product launch campaign": [
+        ("Regional launch",
+         "Marketing launched {product} with a dedicated campaign in the {region} region."),
+        ("Local product push", "A {region}-only campaign is promoting {product}."),
+    ],
+    "local bundle promotion": [
+        ("Bundle offer",
+         "{region} stores are bundling {product} with other items at a discount."),
+        ("Local bundle deal",
+         "A bundle deal featuring {product} is running in {region} this week."),
+    ],
+}
+
+#: Unrelated everyday events (topic, description, fixed columns). Placeholders
+#: decide which segment columns get filled; the dict pins a column, e.g.
+#: checkout maintenance is always about Online. A few are "near misses" that
+#: sound relevant but had no real effect (app slowdown, one late delivery).
+DISTRACTOR_TEMPLATES: list[tuple[str, str, dict[str, str]]] = [
+    ("Packaging update", "New packaging was introduced for {product}.", {}),
+    ("Checkout maintenance",
+     "Scheduled maintenance of the Online checkout in the {region} region was completed "
+     "overnight without customer impact.", {"channel": "Online"}),
+    ("Staff training",
+     "Retail staff in {region} completed product training on {product}.",
+     {"channel": "Retail"}),
+    ("Quarterly review", "The quarterly business review was held; targets are unchanged.", {}),
+    ("Supplier audit",
+     "A routine supplier audit for {product} was completed with no findings.", {}),
+    ("Partner price list",
+     "Next quarter's price list was shared with Partner resellers.", {"channel": "Partner"}),
+    ("Store refit plans", "Refits of two {region} stores are planned for next quarter.", {}),
+    ("Database migration",
+     "The customer database moved to a new server; orders were not affected.", {}),
+    ("Safety inspection",
+     "The annual safety inspection at the {region} warehouse was completed.", {}),
+    ("App slowdown",
+     "The mobile app was slow for about twenty minutes; it was fixed with no measurable "
+     "effect on sales.", {"channel": "Online"}),
+    ("Single late delivery",
+     "One delivery of {product} to {region} arrived a day late; shelves were not affected.",
+     {}),
+    ("Campaign planning", "Planning started for next season's campaign for {product}.", {}),
+    ("New manager", "A new regional manager was appointed for {region}.", {}),
+    ("Security patching",
+     "Security patches were installed on point-of-sale systems in {region} stores overnight.",
+     {}),
+    ("Partner meeting",
+     "The annual service review with Partner resellers took place.", {"channel": "Partner"}),
+    ("Customer survey",
+     "A customer satisfaction survey was launched for the {channel} channel.", {}),
+    ("Product photos",
+     "Product pages for {product} were refreshed with new photos.", {"channel": "Online"}),
+    ("Recycling scheme", "A recycling scheme was introduced in {region} stores.", {}),
+    ("Energy saving", "Energy-saving lighting was installed in {region} stores.", {}),
+    ("Loyalty terms",
+     "Loyalty programme terms were updated and customers were informed by email.", {}),
+    ("Stock count",
+     "The annual stock count for {product} was completed at the warehouse.", {}),
+    ("Office move", "The finance team moved to a new office floor.", {}),
+    ("Returns policy",
+     "The returns policy for the {channel} channel was clarified on the website.", {}),
+    ("Shelf layout test",
+     "A new shelf layout for {product} is being tested in a few {region} stores.",
+     {"channel": "Retail"}),
 ]
 
 # Chart colours (reference data-viz palette: neutral ink for the data, the
@@ -416,7 +695,155 @@ def validate_generated_data(
 
 
 # ---------------------------------------------------------------------------
-# 5. Human-readable output
+# 5. Business notes
+# ---------------------------------------------------------------------------
+
+
+def _blocked_categories(anomalies: pd.DataFrame) -> dict[pd.Timestamp, set[str]]:
+    """For every day near an anomaly: the categories distractors must avoid."""
+    clearance = pd.Timedelta(days=DISTRACTOR_CLEARANCE_DAYS)
+    blocked: dict[pd.Timestamp, set[str]] = {}
+    for anomaly in anomalies.itertuples(index=False):
+        categories = {anomaly.category}
+        if anomaly.second_dimension:
+            categories.add(anomaly.second_category)
+        for day in pd.date_range(anomaly.start_date - clearance, anomaly.end_date + clearance):
+            blocked.setdefault(day, set()).update(categories)
+    return blocked
+
+
+def build_business_notes(
+    anomalies: pd.DataFrame, dates: pd.DatetimeIndex, rng: np.random.Generator
+) -> pd.DataFrame:
+    """Create the evidence notes: matching notes plus distractors.
+
+    1. One matching note for every anomaly with has_note=True, dated inside the
+       anomaly period or up to 2 days before, worded from a random template of
+       its cause. Its `anomaly_id` records the link (for evaluation only).
+    2. A distractor every 5-7 days about an unrelated event. Near an anomaly a
+       distractor never names that anomaly's segment.
+
+    Note ids are given after sorting by date, so an id never reveals whether a
+    note is real evidence or a distractor.
+    """
+    needed = {cause for causes in CAUSES.values() for cause in causes}
+    missing = needed - set(NOTE_TEMPLATES)
+    if missing:
+        raise ValueError(f"No note templates for: {', '.join(sorted(missing))}")
+
+    rows = []
+
+    # 1. Matching notes.
+    for anomaly in anomalies[anomalies["has_note"]].itertuples(index=False):
+        segment = {"region": "", "product": "", "channel": ""}
+        segment[anomaly.dimension] = anomaly.category
+        if anomaly.second_dimension:
+            segment[anomaly.second_dimension] = anomaly.second_category
+        duration = (anomaly.end_date - anomaly.start_date).days + 1
+        offset = int(rng.integers(-NOTE_LEAD_DAYS, duration))     # -2 .. last day
+        templates = NOTE_TEMPLATES[anomaly.cause]
+        topic, description = templates[int(rng.integers(len(templates)))]
+        rows.append({
+            "date": anomaly.start_date + pd.Timedelta(days=offset),
+            **segment,
+            "topic": topic,
+            "description": description.format(**segment),
+            "anomaly_id": anomaly.anomaly_id,
+        })
+
+    # 2. Distractors.
+    blocked_by_day = _blocked_categories(anomalies)
+    day = int(rng.integers(0, DISTRACTOR_GAP_DAYS[1]))
+    while day < len(dates):
+        date = dates[day]
+        blocked = blocked_by_day.get(date, set())
+        usable = [t for t in DISTRACTOR_TEMPLATES if not set(t[2].values()) & blocked]
+        topic, description, fixed = usable[int(rng.integers(len(usable)))]
+        segment = {"region": "", "product": "", "channel": "", **fixed}
+        for column, options in (("region", REGIONS), ("product", PRODUCTS),
+                                ("channel", CHANNELS)):
+            if "{" + column + "}" in description:
+                allowed = [option for option in options if option not in blocked]
+                segment[column] = str(rng.choice(allowed))
+        rows.append({
+            "date": date,
+            **segment,
+            "topic": topic,
+            "description": description.format(**segment),
+            "anomaly_id": "",
+        })
+        day += int(rng.integers(DISTRACTOR_GAP_DAYS[0], DISTRACTOR_GAP_DAYS[1] + 1))
+
+    notes = pd.DataFrame(rows).sort_values(["date", "topic"], kind="stable")
+    notes = notes.reset_index(drop=True)
+    notes.insert(0, "note_id", [f"N-{i:03d}" for i in range(1, len(notes) + 1)])
+    return notes[NOTE_COLUMNS]
+
+
+def validate_notes(notes: pd.DataFrame, anomalies: pd.DataFrame, dates: pd.DatetimeIndex) -> None:
+    """Raise ValueError if the notes break any rule of the specification."""
+    problems: list[str] = []
+
+    if not notes["date"].between(dates[0], dates[-1]).all():
+        problems.append("a note is dated outside the data range")
+    if notes["note_id"].duplicated().any():
+        problems.append("note ids are not unique")
+
+    for anomaly in anomalies.itertuples(index=False):
+        linked = notes[notes["anomaly_id"] == anomaly.anomaly_id]
+        if anomaly.has_note:
+            earliest = anomaly.start_date - pd.Timedelta(days=NOTE_LEAD_DAYS)
+            if len(linked) != 1 or not linked["date"].between(earliest, anomaly.end_date).all():
+                problems.append(f"{anomaly.anomaly_id} needs exactly one note dated "
+                                f"{earliest:%Y-%m-%d} to {anomaly.end_date:%Y-%m-%d}")
+        elif len(linked):
+            problems.append(f"{anomaly.anomaly_id} has a note but has_note is False")
+
+    coverage = anomalies["has_note"].mean()
+    if not 0.6 <= coverage <= 0.8:
+        problems.append(f"{coverage:.0%} of anomalies have a note (expected about 70%)")
+
+    for column, allowed in (("region", REGIONS), ("product", PRODUCTS), ("channel", CHANNELS)):
+        used = notes.loc[notes[column] != "", column]
+        if not used.isin(allowed).all():
+            problems.append(f"notes contain an unknown {column}")
+
+    if problems:
+        raise ValueError("Generated notes break the specification:\n  - " + "\n  - ".join(problems))
+
+
+def print_notes_summary(notes: pd.DataFrame, anomalies: pd.DataFrame) -> None:
+    """Print the numbers needed to sanity-check the notes by eye."""
+    linked = notes[notes["anomaly_id"] != ""]
+    distractors = notes[notes["anomaly_id"] == ""]
+    gaps = distractors["date"].diff().dt.days.dropna()
+    without_note = anomalies.loc[~anomalies["has_note"], "anomaly_id"]
+
+    print("\nBusiness notes (evidence for retrieval)")
+    print(f"  file                 : {BUSINESS_NOTES_PATH.relative_to(PROJECT_ROOT)}")
+    print(f"  notes                : {len(notes)} ({len(linked)} explain an injected "
+          f"anomaly, {len(distractors)} distractors)")
+    print(f"  anomalies with a note: {int(anomalies['has_note'].sum())} of {len(anomalies)} "
+          f"({anomalies['has_note'].mean():.0%})")
+    print(f"  without a note       : {', '.join(without_note)} (tests 'cause unknown')")
+    print(f"  date range           : {notes['date'].min():%Y-%m-%d} -> "
+          f"{notes['date'].max():%Y-%m-%d}")
+    print(f"  distractor spacing   : every {gaps.min():.0f}-{gaps.max():.0f} days "
+          f"(mean {gaps.mean():.1f})")
+    print(f"  distinct topics      : {notes['topic'].nunique()}")
+
+    demo_ids = set(anomalies.loc[anomalies["is_demo"], "anomaly_id"])
+    print("\n  Notes for the demo case")
+    for note in notes[notes["anomaly_id"].isin(demo_ids)].itertuples(index=False):
+        print(f"    {note.note_id}  {note.date:%Y-%m-%d}  [{note.anomaly_id}] "
+              f"{note.topic}: {note.description}")
+    print("\n  First five distractors")
+    for note in distractors.head(5).itertuples(index=False):
+        print(f"    {note.note_id}  {note.date:%Y-%m-%d}  {note.topic}: {note.description}")
+
+
+# ---------------------------------------------------------------------------
+# 6. Human-readable output
 # ---------------------------------------------------------------------------
 
 
@@ -595,22 +1022,28 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     # One master seed split into independent random streams: changing how the
-    # anomalies are designed can never change the KPI noise, and vice versa.
-    kpi_stream, anomaly_stream = np.random.SeedSequence(RANDOM_SEED).spawn(2)
+    # anomalies or the notes are designed can never change the KPI noise, and
+    # vice versa. spawn(3) yields the same first two streams as spawn(2), so
+    # adding the notes stream leaves the KPI data and answer key unchanged.
+    kpi_stream, anomaly_stream, notes_stream = np.random.SeedSequence(RANDOM_SEED).spawn(3)
 
     dates = pd.date_range(START_DATE, END_DATE, freq="D")
     clean_kpi = generate_kpi_data(dates, np.random.default_rng(kpi_stream))
     anomalies = build_anomaly_schedule(dates, np.random.default_rng(anomaly_stream))
+    notes = build_business_notes(anomalies, dates, np.random.default_rng(notes_stream))
 
     kpi = apply_anomalies(clean_kpi, anomalies)
     kpi["revenue"] = kpi["revenue"].round(2)
     validate_generated_data(kpi, anomalies, dates)
+    validate_notes(notes, anomalies, dates)
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     kpi.to_csv(KPI_DATA_PATH, index=False, date_format="%Y-%m-%d")
     anomalies.to_csv(INJECTED_ANOMALIES_PATH, index=False, date_format="%Y-%m-%d")
+    notes.to_csv(BUSINESS_NOTES_PATH, index=False, date_format="%Y-%m-%d")
 
     print_summary(kpi, anomalies)
+    print_notes_summary(notes, anomalies)
     if args.plot:
         saved = plot_daily_revenue(kpi, anomalies, REPORTS_DIR / "data_overview.html")
         print(f"\nChart saved to {saved.relative_to(PROJECT_ROOT)}")
