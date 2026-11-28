@@ -65,3 +65,43 @@ def decomposition_df() -> pd.DataFrame:
     df["revenue"] = 10.0 * df["product"].map(PRODUCT_WEIGHTS)
     df["orders"] = 1
     return df
+
+
+@pytest.fixture()
+def notes_df() -> pd.DataFrame:
+    """Nine business notes in two groups, formatted like `business_notes.csv`.
+
+    March group - ranking tests, anomaly day Sun 2024-03-10:
+        N-001 the relevant note (West distributor shortage), linked to A-001
+        N-003 a near miss: also mentions West, but "without customer impact"
+        N-004 Product B supply problem, linked to A-002
+        N-002 / N-005 other products
+    June group - date-window tests, anomaly day 2024-06-10, window +/-3 days:
+        N-006 at -4 days (out), N-007 at -3 (in), N-008 at +3 (in), N-009 at +4 (out)
+    """
+    rows = [
+        ("N-001", "2024-03-09", "West", "", "", "Distributor delivery delays",
+         "Our main distributor in the West region reports a shortage of trucks; "
+         "store deliveries are running behind schedule.", "A-001"),
+        ("N-002", "2024-03-10", "", "Product C", "", "Packaging update",
+         "New packaging was introduced for Product C.", ""),
+        ("N-003", "2024-03-10", "West", "", "Online", "Checkout maintenance",
+         "Scheduled maintenance of the Online checkout in the West region was "
+         "completed overnight without customer impact.", ""),
+        ("N-004", "2024-03-11", "", "Product B", "", "Supply problem",
+         "The supplier reported a production problem; replenishment of Product B "
+         "is limited this week.", "A-002"),
+        ("N-005", "2024-03-12", "", "Product A", "", "Product campaign",
+         "A new advertising campaign for Product A went live on TV and social media.", ""),
+        ("N-006", "2024-06-06", "", "", "", "Office move",
+         "The finance team moved to a new office floor.", ""),
+        ("N-007", "2024-06-07", "", "", "", "Quarterly review",
+         "The quarterly business review was held; targets are unchanged.", ""),
+        ("N-008", "2024-06-13", "", "", "", "Database migration",
+         "The customer database moved to a new server; orders were not affected.", ""),
+        ("N-009", "2024-06-14", "", "", "", "Recycling scheme",
+         "A recycling scheme was introduced in stores.", ""),
+    ]
+    columns = ["note_id", "date", "region", "product", "channel", "topic", "description",
+               "anomaly_id"]
+    return pd.DataFrame(rows, columns=columns)
