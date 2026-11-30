@@ -21,7 +21,7 @@ actual run - nothing is estimated. The log is updated at the end of each phase.
 | 11 | Fact checks + deterministic fallback + tests | ✅ Done |
 | 12 | Pipeline + Streamlit dashboard | ✅ Done |
 | 13 | Complete test suite, CI green | ✅ Done |
-| 14 | Evaluation report | ⬜ |
+| 14 | Evaluation report | ✅ Done |
 | 15 | README + interview notes | ⬜ |
 | 16 | Real-data case study (added by decision, see below) | ⬜ |
 
@@ -1114,5 +1114,118 @@ crash" behaviour (spec Section 18) was checked only by hand in Phase 12.
 4. Which spec test would catch data leakage in the z-score, and how?
 5. What does CI run, and why does it need no secrets and no Ollama?
 
-- Commit: "test: add headless dashboard tests and spec test mapping" (hash
-  recorded at the start of Phase 14).
+- Commit `d59e0c5` - "test: add headless dashboard tests and spec test
+  mapping". This commit also carried the Phase 7-13 log entries.
+
+---
+
+## Phase 14 - Evaluation against the answer key
+
+**Goal:** replace "it looks right" with measured numbers (spec Section 22),
+and test the three improvement ideas recorded in Phases 5, 6 and 8.
+
+**Built**
+- `src/evaluation.py`:
+  - detection: `evaluate_detection`, plus `naive_flags` on the same 12
+    series;
+  - root cause: `evaluate_root_cause`;
+  - retrieval: `evaluate_retrieval`, with a `query_mode` switch;
+  - narrative: `evaluate_narratives` and `style_flags`;
+  - helpers `prf`, `rank_metrics` and the `summarize_*` functions.
+- `run_evaluation.py` writes `reports/evaluation_results.md` and
+  `reports/eval_*.csv`. Three ways to run it:
+  - plain: no LLM, about 10 s;
+  - `--with-llm`: one narrative per detected day and series, 17.5 min on
+    this CPU;
+  - `--reuse-llm`: re-scores the saved narratives without calling the LLM.
+- Opt-in experiment options; the defaults are unchanged (the spec methods):
+  - `detect_anomalies(..., zscore_on="relative_deviation")`;
+  - `decompose(..., exclude_dates=...)` and `cross_dimension(...,
+    exclude_dates=...)`.
+- Tests: `tests/test_evaluation.py` (4: `prf`, `rank_metrics`, day
+  counting by the spec rule on hand-made flags, `style_flags`), plus one
+  test each in `test_anomaly.py` and `test_decomposition.py` for the
+  experiment options.
+
+**Definitions** (written in the report too)
+- Evaluated days: the 682 days with a z-score (from day 49), the same set
+  for every method.
+- Truth: every day inside an injected anomaly.
+- TP / FN: an injected day flagged on the company total or on the injected
+  segment's own series (spec 22.1) / not flagged there.
+- FP: a non-injected day flagged on ANY of the 12 series, i.e. every alert a
+  user would see.
+- Root cause and retrieval use each anomaly's first detected day, at the
+  series where it was detected.
+
+**Verified - results** (`python run_evaluation.py --with-llm`, re-scored
+with `--reuse-llm` after the metric fix below; 89 tests pass)
+
+| Detection | Precision | Recall (days) | F1 | TP | FP | FN | Anomalies found |
+|---|---|---|---|---|---|---|---|
+| Robust z-score (spec) | 50.0% | 77.8% | 60.9% | 42 | 42 | 12 | 25 / 27 |
+| Naive rule (>10% vs last week) | 37.8% | 77.8% | 50.9% | 42 | 69 | 12 | 25 / 27 |
+| Exp. 1: z on relative deviation | 56.0% | 77.8% | 65.1% | 42 | 33 | 12 | 25 / 27 |
+
+- Anomalies found by size (robust): 10% 4/6, 20% 7/7, 30% 7/7, 50% 7/7.
+  The naive rule found 5/6 at 10%, but 6/7 at 30%.
+- Missed: A-018 and A-020 (+/-10% in one region), as in Phase 5.
+- False positives on a weekend: robust 25/42 (59.5%); exp. 1 15/33 (45.5%).
+- Root cause (spec baseline): 18 single-segment anomalies found; 15
+  decomposed, 3 skipped (< 2%).
+  - Top-1 15/15 decomposed (83.3% of found); top-3 15/15.
+  - Pairs: 2/4 in the cross-check (2 skipped).
+  - The Phase 6 top-1 error (A-018) does not appear: A-018 is not detected,
+    so it is never decomposed.
+- Retrieval (spec query): Hit@1 11/16 (68.8%), Hit@3 11/16, Precision@3
+  22.9% (maximum 33.3%).
+  - Correct "no evidence": 4/6.
+  - Demo notes in the top 3: 3/3.
+  - Misses: A-005, A-009, A-010, A-024 (nothing retrieved); A-016 (N-093
+    instead of N-092).
+- Narrative (qwen3:4b-instruct, prompt v4, timeout 180 s, 23 calls):
+  - 23/23 answered; 23/23 passed the number check and the citation check.
+  - 0% fallback; mean latency 45 s, max 91 s.
+  - Style: a z-score VALUE in 13/23 (prompt rule 8 ignored); a percentage
+    in words in 2/23.
+
+**Experiments - measured on the same data they were designed from**
+1. z-score on the relative deviation (Phase 5 weekend hypothesis):
+   - false positives 42 -> 33, precision 50.0% -> 56.0%, F1 60.9% -> 65.1%,
+     same recall;
+   - weekend share of false positives 59.5% -> 45.5%.
+
+   The hypothesis is supported. **Not adopted as the default:** it was
+   tuned and measured on the same 27 anomalies. Next step if time allows:
+   confirm on a fresh synthetic dataset with a different seed (a holdout).
+2. Mean baseline without flagged reference days (A-018 contamination): no
+   measurable change, identical numbers. The contaminated case is not
+   detected, so it never reaches the decomposition. Inconclusive; not
+   adopted.
+3. Query from the segments detection flagged (Phase 8 dilution): **worse**.
+   Hit@1 11/16 -> 8/16, demo notes 3/3 -> 1/3.
+   - It helps when a single segment is flagged: A-005, query "Partner",
+     found N-032.
+   - Big anomalies flag up to 8 segments as side effects. A-017's query
+     became "Product B Partner Retail North West Online East South" and the
+     note was lost.
+   - Rejected; the spec query stays.
+
+**Fix during the phase**
+- The first style metric counted any "z-score" (22/23). Reading the texts
+  showed 9 of those were only the rule NAME, which comes from the FACTS
+  field `anomaly_status`. The metric now counts a z VALUE ("a z-score of
+  5.4", "z = -17.0"): 13/23.
+- `--reuse-llm` was added so the corrected metric could be applied to the
+  same 23 texts without a new 17-minute run.
+
+**Interview questions**
+1. How is precision defined here, and why is it only 50%?
+2. What does the robust method add over the naive rule?
+3. Why are recall per day (78%) and anomalies found (93%) different?
+4. Which experiment worked, which did not, and why not adopt the one that
+   worked?
+5. All 23 LLM answers passed the checks - so is the LLM reliable?
+
+- Commit: "feat: add evaluation harness and measured results" (hash recorded
+  at the start of Phase 15).

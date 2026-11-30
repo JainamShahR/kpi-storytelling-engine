@@ -1,0 +1,26 @@
+anomaly_id,is_demo,day,level,true_note,retrieved,no_evidence,best_similarity,query,rank,hit1,hit3,precision3
+A-001,False,2024-03-04,product=Product D,N-013,N-013,False,0.17861191116779612,revenue increase growth campaign promotion sale Product D,1.0,True,True,0.3333333333333333
+A-002,False,2024-04-01,channel=Partner,N-018,N-018,False,0.3108923207808201,revenue decline drop delay shortage outage disruption Partner,1.0,True,True,0.3333333333333333
+A-003,False,2024-04-28,Company total,,,True,0.0,revenue increase growth campaign promotion sale North Online Product A,,,,
+A-004,False,2024-05-27,Company total,,,True,0.0,revenue decline drop delay shortage outage disruption West Online Product B,,,,
+A-005,False,2024-06-21,Company total,N-032,,True,0.0,revenue increase growth campaign promotion sale Partner South Product A,,False,False,0.0
+A-006,False,2024-07-21,Company total,,,True,0.0,revenue decline drop delay shortage outage disruption North Online Retail,,,,
+A-007,False,2024-08-15,Company total,N-043,N-043,False,0.10666548535146096,revenue increase growth campaign promotion sale Product B Online Retail,1.0,True,True,0.3333333333333333
+A-008,False,2024-09-14,Company total,N-050,N-050,False,0.24823789771271187,revenue increase growth campaign promotion sale Retail Product B East,1.0,True,True,0.3333333333333333
+A-009,False,2024-10-12,product=Product C,N-055,,True,0.0,revenue increase growth campaign promotion sale Product C Product A,,False,False,0.0
+A-010,False,2024-11-08,Company total,N-061,,True,0.0,revenue decline drop delay shortage outage disruption Online North Product B,,False,False,0.0
+A-011,False,2024-12-07,product=Product D,N-067,N-067,False,0.27656857106121774,revenue decline drop delay shortage outage disruption Product D,1.0,True,True,0.3333333333333333
+A-012,False,2024-12-31,region=East,,,True,0.0,revenue decline drop delay shortage outage disruption East,,,,
+A-013,False,2025-01-28,product=Product D,N-076,"N-076, N-077",False,0.23647970150615624,revenue decline drop delay shortage outage disruption Product D Online West,1.0,True,True,0.3333333333333333
+A-014,False,2025-02-27,Company total,,N-082,False,0.14978894363203255,revenue decline drop delay shortage outage disruption Product A Online Retail,,,,
+A-015,False,2025-03-23,Company total,N-086,N-086,False,0.14064484515339745,revenue decline drop delay shortage outage disruption Retail Product B West,1.0,True,True,0.3333333333333333
+A-016,False,2025-04-20,Company total,N-092,N-093,False,0.28046103953831647,revenue increase growth campaign promotion sale Online Product A Product B,,False,False,0.0
+A-017,False,2025-05-19,Company total,N-098,N-098,False,0.17392244140562593,revenue decline drop delay shortage outage disruption Product B Online North,1.0,True,True,0.3333333333333333
+A-019,False,2025-07-15,Company total,N-108,N-108,False,0.30056965574974276,revenue increase growth campaign promotion sale Product A Online Retail,1.0,True,True,0.3333333333333333
+A-021,True,2025-09-07,Company total,N-119,"N-121, N-119, N-120",False,0.17159023043165922,revenue decline drop delay shortage outage disruption Retail West Product B,2.0,False,True,0.3333333333333333
+A-022,True,2025-09-07,Company total,N-121,"N-121, N-119, N-120",False,0.17159023043165922,revenue decline drop delay shortage outage disruption Retail West Product B,1.0,True,True,0.3333333333333333
+A-023,True,2025-09-07,Company total,N-120,"N-121, N-119, N-120",False,0.17159023043165922,revenue decline drop delay shortage outage disruption Retail West Product B,3.0,False,True,0.3333333333333333
+A-024,False,2025-10-07,Company total,N-127,,True,0.0,revenue increase growth campaign promotion sale East Online Product B,,False,False,0.0
+A-025,False,2025-11-01,region=South,,N-132,False,0.272448077895959,revenue increase growth campaign promotion sale South Online Product B,,,,
+A-026,False,2025-11-30,product=Product C,N-137,N-137,False,0.11035350568904054,revenue decline drop delay shortage outage disruption Product C Online West,1.0,True,True,0.3333333333333333
+A-027,False,2025-12-30,region=South,N-142,"N-142, N-143",False,0.20919426532949525,revenue increase growth campaign promotion sale South Product A Retail,1.0,True,True,0.3333333333333333

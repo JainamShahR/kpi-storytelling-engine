@@ -218,8 +218,22 @@ def severity_from_z(z_score: pd.Series, threshold: float) -> pd.Series:
     return pd.Series(labels, index=z_score.index, name="severity")
 
 
-def detect_anomalies(series: pd.Series, settings: Settings) -> pd.DataFrame:
+#: Which deviation the z-score is computed on. "deviation" (currency) is the
+#: spec's method and the default; "relative_deviation" (percent) is an
+#: EVALUATION experiment (Phase 14) for the weekend false alarms seen in Phase 5.
+ZSCORE_INPUTS = ("deviation", "relative_deviation")
+
+
+def detect_anomalies(
+    series: pd.Series, settings: Settings, zscore_on: str = "deviation"
+) -> pd.DataFrame:
     """Apply baseline + robust z-score + rule to one daily series.
+
+    Args:
+        series: Daily KPI series.
+        settings: Uses `settings.anomaly`.
+        zscore_on: "deviation" (spec, default) or "relative_deviation"
+            (Phase 14 experiment only).
 
     Returns:
         DataFrame with columns date, actual, expected, deviation,
@@ -228,10 +242,12 @@ def detect_anomalies(series: pd.Series, settings: Settings) -> pd.DataFrame:
         enough past deviations), "Normal" for evaluated non-anomalies, and
         Moderate / High / Critical for anomalies.
     """
+    if zscore_on not in ZSCORE_INPUTS:
+        raise ValueError(f"zscore_on must be one of {ZSCORE_INPUTS}, got {zscore_on!r}.")
     rule = settings.anomaly
     result = compute_deviations(series, settings)
     result["z_score"] = robust_zscore(
-        result["deviation"], rule.zscore_window_days, rule.zscore_min_periods
+        result[zscore_on], rule.zscore_window_days, rule.zscore_min_periods
     )
 
     evaluated = result["z_score"].notna() & result["relative_deviation"].notna()
@@ -254,6 +270,7 @@ def detect_all_levels(
     df: pd.DataFrame,
     settings: Settings,
     levels: Sequence[tuple[str | None, str | None]] = DETECTION_LEVELS,
+    zscore_on: str = "deviation",
 ) -> pd.DataFrame:
     """Run `detect_anomalies` on the company total and on every segment.
 
@@ -269,7 +286,7 @@ def detect_all_levels(
     frames = []
     for dimension, category in levels:
         series = aggregate_kpi(df, kpi=settings.kpi, dimension=dimension, category=category)
-        result = detect_anomalies(series, settings)
+        result = detect_anomalies(series, settings, zscore_on=zscore_on)
         result.insert(0, "level", level_name(dimension, category))
         result.insert(1, "dimension", dimension)
         result.insert(2, "category", category)

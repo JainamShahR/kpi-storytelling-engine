@@ -50,6 +50,7 @@ LIMITATIONS
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -150,6 +151,16 @@ def _breakdown(
     )
 
 
+def _usable_references(
+    references: list[pd.Timestamp], exclude_dates: Collection[pd.Timestamp] | None
+) -> list[pd.Timestamp]:
+    """Drop excluded reference days (Phase 14 experiment), but never all of them."""
+    if not exclude_dates:
+        return references
+    kept = [day for day in references if day not in exclude_dates]
+    return kept or references
+
+
 def _too_small(baseline: float, change: float) -> bool:
     return baseline == 0 or abs(change) < MIN_DECOMPOSITION_CHANGE * baseline
 
@@ -159,13 +170,21 @@ def _too_small(baseline: float, change: float) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def decompose(df: pd.DataFrame, date: str | pd.Timestamp, settings: Settings) -> Decomposition:
+def decompose(
+    df: pd.DataFrame,
+    date: str | pd.Timestamp,
+    settings: Settings,
+    exclude_dates: Collection[pd.Timestamp] | None = None,
+) -> Decomposition:
     """Split the company's change on `date` into region, product and channel contributions.
 
     Args:
         df: Output of `clean_data`.
         date: The (anomalous) day to explain.
         settings: Uses the baseline settings and `settings.kpi`.
+        exclude_dates: Reference days to leave out of the mean baseline (e.g.
+            days flagged as anomalies). Phase 14 EXPERIMENT only; the default
+            (None) is the spec's method. At least one reference day is kept.
 
     Returns:
         A `Decomposition`. If the total change is below 2% of the baseline,
@@ -176,7 +195,7 @@ def decompose(df: pd.DataFrame, date: str | pd.Timestamp, settings: Settings) ->
     """
     date = pd.Timestamp(date)
     kpi = settings.kpi
-    references = _reference_dates(df, date, settings)
+    references = _usable_references(_reference_dates(df, date, settings), exclude_dates)
     baseline, actual = _totals(df, date, references, kpi)
     change = actual - baseline
     pct_change = change / baseline * 100 if baseline else float("nan")
@@ -231,6 +250,7 @@ def cross_dimension(
     settings: Settings,
     dims: tuple[str, str] = ("region", "product"),
     n: int = 3,
+    exclude_dates: Collection[pd.Timestamp] | None = None,
 ) -> pd.DataFrame:
     """Top n combined segments (e.g. region x product) by contribution.
 
@@ -243,7 +263,7 @@ def cross_dimension(
         pct_change, contribution_pct. Empty when the total change is too small.
     """
     date = pd.Timestamp(date)
-    references = _reference_dates(df, date, settings)
+    references = _usable_references(_reference_dates(df, date, settings), exclude_dates)
     baseline, actual = _totals(df, date, references, settings.kpi)
     change = actual - baseline
     if _too_small(baseline, change):

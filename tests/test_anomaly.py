@@ -212,3 +212,16 @@ def test_detect_all_levels_monitors_company_and_every_segment(
 
     assert (results["severity"] == "Not evaluated").all()
     assert not results["is_anomaly"].any()
+
+
+def test_zscore_on_relative_deviation_option(default_settings: Settings) -> None:
+    """Phase 14 experiment: z on the relative deviation still finds the drop;
+    an unknown input is refused. The default (spec) is the absolute deviation."""
+    series = _noisy_daily(70)
+    series.iloc[60] *= 0.7
+
+    relative = detect_anomalies(series, default_settings, zscore_on="relative_deviation")
+    assert relative.loc[relative["is_anomaly"], "date"].tolist() == [series.index[60]]
+
+    with pytest.raises(ValueError, match="zscore_on"):
+        detect_anomalies(series, default_settings, zscore_on="revenue")

@@ -1,0 +1,28 @@
+anomaly_id,size,direction,is_demo,kind,injected_days,detected_days,detected,first_day,first_level
+A-001,50%,increase,False,pair,2,2,True,2024-03-04,product=Product D
+A-002,10%,decline,False,channel,3,2,True,2024-04-01,channel=Partner
+A-003,30%,increase,False,region,1,1,True,2024-04-28,Company total
+A-004,30%,decline,False,region,1,1,True,2024-05-27,Company total
+A-005,20%,increase,False,channel,2,2,True,2024-06-21,Company total
+A-006,50%,decline,False,region,3,3,True,2024-07-21,Company total
+A-007,30%,increase,False,product,2,2,True,2024-08-15,Company total
+A-008,10%,increase,False,channel,3,2,True,2024-09-14,Company total
+A-009,10%,increase,False,product,1,1,True,2024-10-12,product=Product C
+A-010,20%,decline,False,channel,2,2,True,2024-11-08,Company total
+A-011,10%,decline,False,product,3,1,True,2024-12-07,product=Product D
+A-012,30%,decline,False,pair,2,1,True,2024-12-31,region=East
+A-013,50%,decline,False,pair,2,2,True,2025-01-28,product=Product D
+A-014,30%,decline,False,product,1,1,True,2025-02-27,Company total
+A-015,20%,decline,False,channel,2,2,True,2025-03-23,Company total
+A-016,20%,increase,False,channel,2,2,True,2025-04-20,Company total
+A-017,50%,decline,False,product,3,3,True,2025-05-19,Company total
+A-018,10%,decline,False,region,3,0,False,,
+A-019,50%,increase,False,product,3,3,True,2025-07-15,Company total
+A-020,10%,increase,False,region,3,0,False,,
+A-021,50%,decline,True,region,3,3,True,2025-09-07,Company total
+A-022,30%,decline,True,product,3,3,True,2025-09-07,Company total
+A-023,20%,decline,True,channel,3,3,True,2025-09-07,Company total
+A-024,50%,increase,False,region,2,2,True,2025-10-07,Company total
+A-025,20%,increase,False,region,1,1,True,2025-11-01,region=South
+A-026,20%,decline,False,product,1,1,True,2025-11-30,product=Product C
+A-027,30%,increase,False,pair,3,2,True,2025-12-30,region=South

@@ -1,0 +1,43 @@
+date,weekday,series
+2024-02-26,Mon,region=North
+2024-02-29,Thu,region=South
+2024-03-09,Sat,product=Product C
+2024-03-16,Sat,region=West
+2024-03-17,Sun,region=East
+2024-03-23,Sat,region=North
+2024-04-16,Tue,region=North
+2024-04-24,Wed,"channel=Online, product=Product C"
+2024-05-02,Thu,product=Product C
+2024-06-01,Sat,product=Product B
+2024-06-02,Sun,product=Product B
+2024-07-07,Sun,product=Product A
+2024-07-20,Sat,channel=Online
+2024-07-28,Sun,product=Product B
+2024-07-30,Tue,product=Product C
+2024-08-11,Sun,product=Product C
+2024-08-24,Sat,region=South
+2024-08-25,Sun,product=Product B
+2024-11-10,Sun,product=Product A
+2024-11-17,Sun,channel=Retail
+2024-11-29,Fri,product=Product A
+2024-12-15,Sun,region=North
+2025-01-04,Sat,region=North
+2025-01-26,Sun,region=South
+2025-01-27,Mon,region=North
+2025-03-07,Fri,product=Product C
+2025-03-08,Sat,product=Product B
+2025-04-29,Tue,product=Product A
+2025-05-10,Sat,product=Product C
+2025-06-22,Sun,product=Product A
+2025-08-05,Tue,product=Product C
+2025-09-05,Fri,product=Product B
+2025-09-14,Sun,region=West
+2025-09-15,Mon,"channel=Partner, product=Product D"
+2025-09-20,Sat,product=Product B
+2025-09-22,Mon,product=Product B
+2025-09-28,Sun,product=Product B
+2025-10-01,Wed,region=East
+2025-10-06,Mon,product=Product B
+2025-10-11,Sat,channel=Online
+2025-11-22,Sat,product=Product B
+2025-12-09,Tue,product=Product B

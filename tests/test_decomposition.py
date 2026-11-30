@@ -108,3 +108,21 @@ def test_cross_check_finds_the_combined_segment(
     result = decompose(decomposition_df, DAY, default_settings)
     assert result.by_dimension["region"].iloc[0]["contribution_pct"] == pytest.approx(100.0)
     assert result.by_dimension["product"].iloc[0]["contribution_pct"] == pytest.approx(100.0)
+
+
+def test_excluding_a_contaminated_reference_day(decomposition_df, default_settings):
+    """Phase 14 experiment: a reference day hit by an earlier anomaly (here West
+    at 0 on 2024-01-22) drags the mean baseline down and invents a +6.7% change
+    on a perfectly normal day. Excluding that day restores the true baseline."""
+    contaminated = decomposition_df.copy()
+    hit = (contaminated["date"] == "2024-01-22") & (contaminated["region"] == "West")
+    contaminated.loc[hit, "revenue"] = 0.0
+
+    spec = decompose(contaminated, "2024-01-29", default_settings)
+    assert spec.baseline == pytest.approx(1125.0)        # (3 x 1200 + 900) / 4
+    assert not spec.skipped                               # a fake +6.7% "change"
+
+    clean = decompose(contaminated, "2024-01-29", default_settings,
+                      exclude_dates={pd.Timestamp("2024-01-22")})
+    assert clean.baseline == pytest.approx(1200.0)
+    assert clean.skipped                                  # nothing really changed
