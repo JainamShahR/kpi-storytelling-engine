@@ -57,6 +57,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import date
 
 import requests
 
@@ -77,7 +78,10 @@ logger = logging.getLogger(__name__)
 #:        reliably. The branch now lives in CODE: `build_messages` appends
 #:        only the instruction that applies. Also: numbers as digits ("90%",
 #:        not "Ninety percent"), and no causal words the note does not use.
-PROMPT_VERSION = "v3"
+#:   v4 - (Phase 12, dashboard review) write for a business manager: severity
+#:        in words ("a critical anomaly"), no z-score in the story - it stays
+#:        in the KPI panel for analysts. Matches the reworked template.
+PROMPT_VERSION = "v4"
 
 #: Sentence required when no evidence was retrieved. It contains both
 #: "unknown" and "not supported", the phrases the citation check looks for.
@@ -94,15 +98,17 @@ report it as what the note says (for example "a note reports a shipment backlog 
 West [N-119]"), not as a proven cause. Do not add causal words such as "due to" or \
 "caused by" that the note itself does not use.
 3. Do not calculate, round or invent numbers. Copy every number exactly as written in \
-FACTS (for example "8.97M", "27.1%", "19.5"). Always write numbers with digits, never \
+FACTS (for example "8.97M", "27.1%", "55%"). Always write numbers with digits, never \
 in words (write "90%", not "ninety percent").
-4. Keep statistical findings (actual vs expected, z-score, severity, contributors) separate \
+4. Keep statistical findings (actual vs expected, severity, contributors) separate \
 from business evidence (the notes).
 5. When you mention a note, cite its id in square brackets, for example [N-012]. Use \
 square brackets for nothing else.
 6. The user message ends with an instruction about the evidence. Follow it exactly.
-7. Write at most 4 sentences in professional business language. No headings, no bullet \
-points, no preamble.
+7. Write at most 4 sentences in professional business language for a manager. No headings, \
+no bullet points, no preamble.
+8. Describe how unusual the change is with the severity in words (for example "a critical \
+anomaly"). Do not mention the z-score: it is for analysts and is shown elsewhere.
 
 Field guide: "direction" says whether the KPI was below the expected value (decline) or \
 above it (increase); the amounts and percentages are written without a sign. \
@@ -422,42 +428,87 @@ def verify_citations(text: str, facts: dict) -> list[str]:
 #: Last sentence of the template when there is no evidence (spec 15.2 wording).
 TEMPLATE_NO_EVIDENCE = "No relevant business evidence was found; the cause is unknown."
 
+#: Severity in plain words for a business reader; the z-score itself stays in
+#: the KPI panel, where analysts look for it.
+_SEVERITY_WORDS = {
+    "Critical": "a critical anomaly, far outside the normal day-to-day range",
+    "High": "a high-severity anomaly, well outside the normal day-to-day range",
+    "Moderate": "a moderate anomaly, just outside the normal day-to-day range",
+}
+
+
+def _weekday(iso_date: str) -> str:
+    """'2025-09-07' -> 'Sunday' ('' if the date cannot be read)."""
+    try:
+        return date.fromisoformat(iso_date).strftime("%A")
+    except ValueError:
+        return ""
+
 
 def template_narrative(facts: dict) -> str:
-    """The explanation built only from the computed facts - no LLM involved.
+    """The story built only from the computed facts - no LLM involved.
 
-    Every number is copied from FACTS, so it passes `verify_numbers` and
-    `verify_citations` by construction (tested). Example:
+    Written for a business reader: what happened, how unusual it is, where it
+    happened, and what the notes say - without statistical jargon, and
+    without presenting a keyword match as a proven cause. Every number is
+    copied from FACTS, so it passes `verify_numbers` and `verify_citations`
+    by construction (tested). Example (demo day):
 
-        "Revenue decreased by 27.1% (8.97M vs expected 12.31M) on 2025-09-07:
-         flagged as an anomaly under the configured z-score rule, severity
-         Critical (z-score 17.0). Largest contributors (shares of the change;
-         dimensions overlap): Retail (channel, 55%), West (region, 54%),
-         Product B (product, 46%). Relevant evidence: Supply problem [N-121];
-         Logistics partner issues [N-119]; Lower footfall [N-120]."
+        "Revenue on 2025-09-07 (Sunday) was 8.97M, 27.1% below the 12.31M
+         expected from the last four Sundays. This is a critical anomaly, far
+         outside the normal day-to-day range, under the configured
+         statistical rule. The largest share of the change comes from Retail
+         (channel view, 55% of the change); in the other views, West (54%)
+         and Product B (46%). Business notes from the same days (matched by
+         keywords, not confirmed as the cause): [N-121] The supplier reported
+         a production problem; ..."
     """
-    verb = {"decline": "decreased", "increase": "increased"}.get(facts["direction"], "changed")
+    # 1. What happened. Name the series when a segment is analysed, so it is
+    #    never mistaken for the company total.
+    level = facts.get("level", "Company total")
+    subject = facts["kpi"] if level == "Company total" else f"{facts['kpi']} for {level}"
+    weekday = _weekday(facts["date"])
+    when = f"{facts['date']} ({weekday})" if weekday else facts["date"]
+    side = {"decline": "below", "increase": "above"}.get(facts["direction"], "away from")
+    reference = f"the last four {weekday}s" if weekday else "the same weekday in the last four weeks"
     sentences = [
-        f"{facts['kpi']} {verb} by {facts['relative_change']} ({facts['actual']} vs expected "
-        f"{facts['expected']}) on {facts['date']}: {facts['anomaly_status']}, severity "
-        f"{facts['severity']} (z-score {facts['z_score']})."
+        f"{subject} on {when} was {facts['actual']}, {facts['relative_change']} {side} the "
+        f"{facts['expected']} expected from {reference}."
     ]
 
+    # 2. How unusual - in words.
+    if facts["anomaly_status"].startswith("flagged"):
+        words = _SEVERITY_WORDS.get(facts["severity"], "an anomaly")
+        sentences.append(f"This is {words}, under the configured statistical rule.")
+    else:
+        sentences.append("This day is not flagged as an anomaly under the configured "
+                         "statistical rule.")
+
+    # 3. Where. The decomposition always explains the COMPANY change.
     contributors = facts.get("top_contributors", [])
     if contributors:
-        parts = [f"{item['category']} ({item['dimension']}, {item['contribution_pct']})"
-                 for item in contributors]
-        sentences.append("Largest contributors (shares of the change; dimensions overlap): "
-                         + ", ".join(parts) + ".")
+        top, others = contributors[0], contributors[1:]
+        opener = ("The largest share of the change comes from" if level == "Company total"
+                  else "Across the company that day, the largest share of the change came from")
+        text = (f"{opener} {top['category']} ({top['dimension']} view, "
+                f"{top['contribution_pct']} of the change)")
+        if float(top["contribution_pct"].rstrip("%")) > 100:
+            text += ", more than the whole change, because other categories moved the other way"
+        if others:
+            text += "; in the other views, " + " and ".join(
+                f"{item['category']} ({item['contribution_pct']})" for item in others)
+        sentences.append(text + ".")
     elif facts.get("decomposition_note"):
-        sentences.append("A segment breakdown was skipped because the total change is too "
-                         "small to attribute reliably.")
+        sentences.append("The company-wide change is too small to attribute to a segment "
+                         "reliably.")
 
+    # 4. Why - quote the notes and say how they were found; never call a
+    #    keyword match "the cause".
     evidence = facts.get("evidence", [])
     if evidence:
-        sentences.append("Relevant evidence: "
-                         + "; ".join(f"{note['topic']} [{note['note_id']}]" for note in evidence)
-                         + ".")
+        quoted = " ".join(f"[{note['note_id']}] {note['description']}" for note in evidence)
+        sentences.append("Business notes from the same days (matched by keywords, not "
+                         f"confirmed as the cause): {quoted}")
     else:
         sentences.append(TEMPLATE_NO_EVIDENCE)
     return " ".join(sentences)

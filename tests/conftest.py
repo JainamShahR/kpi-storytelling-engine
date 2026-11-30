@@ -7,6 +7,7 @@ independent of `generate_data.py`.
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -143,3 +144,25 @@ def demo_facts() -> dict:
         "confidence_explanation": "Strong anomaly (z = -17.0), partly concentrated in "
                                   "channel Retail (55% of the change).",
     }
+
+
+@pytest.fixture()
+def pipeline_df() -> pd.DataFrame:
+    """Clean-format KPI data for full-pipeline tests: 70 days x 48 segments.
+
+    2024-01-01 -> Sun 2024-03-10 (the same anomaly day as `notes_df`'s March
+    group). Revenue = 10 x product weight x (1 + 2% x sin(day number)): the
+    small wiggle gives the z-score a non-zero spread, and at most ~4% it never
+    reaches the 5% minimum change. On the last day West drops by 50%, which
+    moves the company total by about -12.5% -> a flagged decline.
+    """
+    dates = pd.date_range("2024-01-01", "2024-03-10", freq="D")
+    segments = pd.MultiIndex.from_product(
+        [REGIONS, PRODUCTS, CHANNELS], names=["region", "product", "channel"]
+    ).to_frame(index=False)
+    df = pd.DataFrame({"date": dates}).merge(segments, how="cross")
+    day_number = (df["date"] - dates[0]).dt.days
+    df["revenue"] = 10.0 * df["product"].map(PRODUCT_WEIGHTS) * (1 + 0.02 * np.sin(day_number))
+    df.loc[(df["date"] == dates[-1]) & (df["region"] == "West"), "revenue"] *= 0.5
+    df["orders"] = 1
+    return df

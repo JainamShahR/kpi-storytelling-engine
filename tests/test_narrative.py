@@ -62,7 +62,8 @@ def test_prompt_holds_rules_and_facts():
     """System message = fixed versioned rules; user message = the FACTS JSON."""
     messages = build_messages(FACTS)
 
-    assert PROMPT_VERSION == "v3"
+    assert PROMPT_VERSION == "v4"
+    assert "Do not mention the z-score" in messages[0]["content"]  # v4 rule
     assert [m["role"] for m in messages] == ["system", "user"]
     assert "[N-012]" in messages[0]["content"]                  # citation rule
     assert '"actual": "8.97M"' in messages[1]["content"]        # facts copied verbatim
@@ -210,9 +211,25 @@ def test_template_passes_its_own_checks(demo_facts):
         assert verify_citations(text, facts) == []
 
     with_evidence = template_narrative(demo_facts)
-    assert with_evidence.startswith("Revenue decreased by 27.1% (8.97M vs expected 12.31M)")
-    assert "[N-119]" in with_evidence and "[N-120]" in with_evidence
+    assert with_evidence.startswith(
+        "Revenue on 2025-09-07 (Sunday) was 8.97M, 27.1% below the 12.31M expected from "
+        "the last four Sundays. This is a critical anomaly")
+    assert "z-score" not in with_evidence                       # no jargon in the story
+    assert "[N-119] The logistics partner serving West" in with_evidence   # note quoted
+    assert "not confirmed as the cause" in with_evidence         # no overclaiming
     assert template_narrative(no_evidence).endswith("the cause is unknown.")
+
+    # A segment-level story names the segment, so it is not read as the company total.
+    segment = template_narrative({**demo_facts, "level": "channel=Retail"})
+    assert segment.startswith("Revenue for channel=Retail on 2025-09-07 (Sunday) was 8.97M")
+    assert "Across the company that day" in segment
+    assert verify_numbers(segment, demo_facts) == []
+
+    # A share above 100% is explained, not left as a puzzle.
+    over = {**demo_facts, "top_contributors": [
+        {"dimension": "channel", "category": "Online", "contribution_pct": "107%",
+         "pct_change": "-20.0%"}]}
+    assert "more than the whole change" in template_narrative(over)
 
 
 TAGS_OK = {"models": [{"name": "qwen3:8b"}]}

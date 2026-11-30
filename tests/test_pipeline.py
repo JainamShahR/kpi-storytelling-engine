@@ -1,15 +1,28 @@
 """Tests for src/pipeline.py.
 
 Phase 10: `build_facts` and the display formatting.
-(Phase 12 adds the fallback tests for the full pipeline, spec tests 19-20.)
+Phase 12: the full pipeline (`analyze_date`, `analyze_period`) on the 70-day
+`pipeline_df` fixture, including spec tests 19-20. The LLM is always mocked.
 """
 
 from __future__ import annotations
 
 import pandas as pd
+import pytest
+import requests
 
+from src import narrative
 from src.confidence import evidence_confidence
-from src.pipeline import build_facts, format_amount, format_percent
+from src.narrative import MODE_FALLBACK, template_narrative
+from src.pipeline import (
+    COMPANY,
+    LLM_NOT_REQUESTED,
+    analyze_date,
+    analyze_period,
+    build_facts,
+    format_amount,
+    format_percent,
+)
 from src.retrieval import RESULT_COLUMNS, empty_result
 
 DAY = {
@@ -74,3 +87,103 @@ def test_build_facts_without_evidence_or_decomposition(default_settings):
     assert facts["top_contributors"] == []
     assert facts["decomposition_note"] == message
     assert facts["evidence_confidence"] == "n/a"
+
+
+# ---------------------------------------------------------------------------
+# Phase 12 - the full pipeline
+# ---------------------------------------------------------------------------
+
+ANOMALY_DAY = "2024-03-10"   # West -50% in `pipeline_df`
+
+
+class FakeResponse:
+    def __init__(self, payload: object, status_code: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status_code
+        self.text = str(payload)
+
+    def json(self) -> object:
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+
+def _no_http(*args, **kwargs):
+    raise AssertionError("no HTTP call expected")
+
+
+def test_analyze_date_runs_every_step(monkeypatch, pipeline_df, notes_df, default_settings):
+    """Deterministic chain on a planted West drop; use_llm=False makes no HTTP call."""
+    monkeypatch.setattr(narrative.requests, "get", _no_http)
+    monkeypatch.setattr(narrative.requests, "post", _no_http)
+
+    result = analyze_date(pipeline_df, notes_df, ANOMALY_DAY, COMPANY, default_settings,
+                          use_llm=False)
+
+    assert result.level == "Company total"
+    assert result.day["is_anomaly"] and result.day["direction"] == "decline"
+    assert result.contributors[0]["category"] == "West"          # root cause found
+    assert "West" in result.query and "decline" in result.query
+    assert "N-001" in set(result.evidence["note_id"])            # the West note
+    assert result.confidence is not None
+    assert result.facts["direction"] == "decline"
+    assert result.generation_mode == MODE_FALLBACK
+    assert result.fallback_reason == LLM_NOT_REQUESTED
+    assert result.narrative.text == template_narrative(result.facts)
+
+
+def test_pipeline_falls_back_when_ollama_is_unreachable(
+        monkeypatch, pipeline_df, notes_df, default_settings):
+    """Spec test 19: a ConnectionError gives the template with the right reason."""
+    def refuse(*args, **kwargs):
+        raise requests.ConnectionError("connection refused")
+
+    monkeypatch.setattr(narrative.requests, "get", refuse)
+    monkeypatch.setattr(narrative.requests, "post", refuse)
+
+    result = analyze_date(pipeline_df, notes_df, ANOMALY_DAY, COMPANY, default_settings)
+
+    assert result.generation_mode == MODE_FALLBACK
+    assert "not reachable" in result.fallback_reason
+    assert result.narrative.text == template_narrative(result.facts)
+
+
+def test_pipeline_falls_back_on_an_invented_number(
+        monkeypatch, pipeline_df, notes_df, default_settings):
+    """Spec test 20: an LLM answer with a number not in the facts is rejected."""
+    monkeypatch.setattr(narrative.requests, "get", lambda url, timeout: FakeResponse(
+        {"models": [{"name": "qwen3:8b"}]}))
+    monkeypatch.setattr(narrative.requests, "post", lambda url, json, timeout: FakeResponse(
+        {"message": {"content": "Revenue fell 99.9% because of West [N-001]."},
+         "done_reason": "stop"}))
+
+    result = analyze_date(pipeline_df, notes_df, ANOMALY_DAY, COMPANY, default_settings)
+
+    assert result.generation_mode == MODE_FALLBACK
+    assert result.fallback_reason.startswith("Number check failed")
+    assert "99.9%" in result.fallback_reason
+    assert result.narrative.rejected_text == "Revenue fell 99.9% because of West [N-001]."
+
+
+def test_segment_level_analysis(pipeline_df, notes_df, default_settings):
+    """A segment is analysed on its own series; its name leads the query."""
+    result = analyze_date(pipeline_df, notes_df, ANOMALY_DAY, ("region", "West"),
+                          default_settings, use_llm=False)
+
+    assert result.level == "region=West"
+    assert result.day["is_anomaly"]
+    assert result.query.split("disruption ")[1].startswith("West")
+
+    with pytest.raises(ValueError, match="not in the data"):
+        analyze_date(pipeline_df, notes_df, "2030-01-01", COMPANY, default_settings,
+                     use_llm=False)
+
+
+def test_analyze_period_returns_only_flagged_days(pipeline_df, notes_df, default_settings):
+    """The 2% wiggle never reaches the 5% rule, so only the planted day is flagged."""
+    results = analyze_period(pipeline_df, notes_df, "2024-01-01", ANOMALY_DAY,
+                             default_settings, use_llm=False)
+
+    assert [f"{r.date:%Y-%m-%d}" for r in results] == [ANOMALY_DAY]
