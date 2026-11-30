@@ -298,6 +298,11 @@ class LLMSettings:
         Relative tolerance used when checking that every number in the
         generated text also exists in the computed facts. It exists because
         the model may write "25%" where the facts say "25.0%".
+    max_tokens
+        Upper limit on the length of the generated answer (Ollama's
+        `num_predict`). Four sentences need about 150 tokens; the cap stops a
+        runaway answer (e.g. a thinking model configured by mistake) long
+        before the timeout. Not in the original spec - added in Phase 10.
     """
 
     enabled: bool = True
@@ -306,6 +311,7 @@ class LLMSettings:
     timeout_seconds: float = 60.0
     temperature: float = 0.0
     number_tolerance: float = 0.005
+    max_tokens: int = 400
 
     def __post_init__(self) -> None:
         if not self.ollama_url.startswith(("http://", "https://")):
@@ -320,6 +326,8 @@ class LLMSettings:
             raise ConfigError("LLM_TEMPERATURE must be >= 0.")
         if self.number_tolerance < 0:
             raise ConfigError("NUMBER_TOLERANCE must be >= 0.")
+        if self.max_tokens < 1:
+            raise ConfigError("LLM_MAX_TOKENS must be >= 1.")
 
     @property
     def tags_url(self) -> str:
@@ -401,6 +409,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             timeout_seconds=_get_float(env, "OLLAMA_TIMEOUT_SECONDS", 60.0),
             temperature=_get_float(env, "LLM_TEMPERATURE", 0.0),
             number_tolerance=_get_float(env, "NUMBER_TOLERANCE", 0.005),
+            max_tokens=_get_int(env, "LLM_MAX_TOKENS", 400),
         ),
         kpi=_get_str(env, "KPI", DEFAULT_KPI).lower(),
     )

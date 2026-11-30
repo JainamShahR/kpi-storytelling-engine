@@ -73,6 +73,7 @@ def test_confidence_weights_must_sum_to_one() -> None:
         ({"MIN_SIMILARITY": "2"}, "MIN_SIMILARITY"),
         ({"OLLAMA_URL": "localhost:11434"}, "OLLAMA_URL"),
         ({"OLLAMA_TIMEOUT_SECONDS": "0"}, "OLLAMA_TIMEOUT_SECONDS"),
+        ({"LLM_MAX_TOKENS": "0"}, "LLM_MAX_TOKENS"),
         ({"KPI": "profit"}, "not supported"),
     ],
 )
