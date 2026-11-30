@@ -1,13 +1,17 @@
 """Narrative: turn the computed FACTS into a short explanation with a local LLM.
 
-WHAT (so far - Phase 10)
+WHAT
     - A controlled, versioned prompt (`PROMPT_VERSION`, `SYSTEM_PROMPT`).
     - `check_ollama`: is the local Ollama server running, and is the
       configured model installed?
     - `generate_text`: one non-streaming chat call to Ollama/Qwen, with the
       Qwen3 "thinking" output removed.
-    Phase 11 adds the automatic fact checks and the deterministic template
-    fallback (`generate_narrative`).
+    - Automatic fact checks on every LLM answer (Phase 11):
+      `extract_numbers`, `verify_numbers`, `verify_citations`.
+    - `template_narrative`: a deterministic explanation built from the same
+      facts, used whenever the LLM is unavailable or its answer fails a check.
+    - `generate_narrative`: the one entry point - LLM if possible and
+      verified, otherwise the template, always with the reason recorded.
 
 WHY
     The analytics are deterministic; the LLM only WORDS them. A local model
@@ -287,6 +291,248 @@ def generate_text(facts: dict, settings: Settings) -> LLMReply:
     return LLMReply(text=text, latency_ms=latency_ms, model=llm.model)
 
 
+# ---------------------------------------------------------------------------
+# Fact checks (Phase 11)
+# ---------------------------------------------------------------------------
+# The LLM is told to copy numbers and cite notes; these checks VERIFY that it
+# did. They are deliberately simple rules, so every rejection can be explained.
+
+_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_NOTE_ID = re.compile(r"\bN-\d+\b")
+#: A number as the facts display it: optional thousands commas, optional
+#: decimals, optional unit - "%", "K"/"M" (as in "8.97M") or the words
+#: "thousand"/"million" (the model sometimes spells the unit out).
+_NUMBER = re.compile(
+    r"(?<![\w.])"                          # not inside a word or another number
+    r"(\d{1,3}(?:,\d{3})+|\d+)"            # integer part: 1,150,000 or 1150000
+    r"(\.\d+)?"                            # decimals: .97
+    r"(?:\s?(%|[KM]\b|thousand\b|million\b))?",
+    flags=re.IGNORECASE,
+)
+_UNIT_FACTOR = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}
+_BRACKETS = re.compile(r"\[([^\]]*)\]")
+_CITATION_LIST = re.compile(r"N-\d+(?:\s*,\s*N-\d+)*")
+
+#: Phrases that count as "the text admits the cause is not known" (spec 15.1).
+UNCERTAINTY_PHRASES = ("unknown", "not supported", "insufficient")
+
+
+def _find_numbers(text: str) -> list[tuple[str, float]]:
+    """(as written, value) for every number, after removing dates and note ids.
+
+    Units are normalised so equal amounts compare equal: "8.97M",
+    "8.97 million" and "8,970,000" all become 8_970_000. Percentages stay in
+    percent ("27.1%" -> 27.1). Signs are ignored: the facts carry direction
+    separately, so "-57.0%" and "57.0%" are the same number here.
+    """
+    cleaned = _NOTE_ID.sub(" ", _DATE.sub(" ", text))
+    found = []
+    for match in _NUMBER.finditer(cleaned):
+        integer, decimals, unit = match.groups()
+        value = float(integer.replace(",", "") + (decimals or ""))
+        value *= _UNIT_FACTOR.get((unit or "").lower(), 1.0)
+        found.append((match.group(0).strip(), value))
+    return found
+
+
+def extract_numbers(text: str) -> list[float]:
+    """Every number in `text` as a value, ignoring dates (2025-03-12) and note ids (N-012).
+
+    Example:
+        "On 2025-03-12 revenue was 7.50M, 25.0% below plan [N-012]; 1,150,000 lost."
+        -> [7500000.0, 25.0, 1150000.0]
+    """
+    return [value for _, value in _find_numbers(text)]
+
+
+def _all_text(value: object) -> list[str]:
+    """Every string inside the (nested) facts: values, list items, note texts."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _all_text(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _all_text(item)]
+    return []
+
+
+def _close(a: float, b: float, tolerance: float) -> bool:
+    """Equal within a RELATIVE tolerance: |a - b| <= tolerance x the larger value."""
+    return a == b or abs(a - b) <= tolerance * max(abs(a), abs(b))
+
+
+def verify_numbers(text: str, facts: dict, tolerance: float = 0.005) -> list[str]:
+    """Numbers in `text` that do not appear in the facts (or the note texts).
+
+    Args:
+        text: The generated narrative.
+        facts: The FACTS dict the narrative was generated from.
+        tolerance: Relative tolerance (NUMBER_TOLERANCE, default 0.5%), so
+            "25%" matches "25.0%". Note: "9M" would also match "8.97M"
+            (0.3% apart) - the tolerance accepts light rounding.
+
+    Returns:
+        The unsupported numbers as written in the text ([] = check passed).
+    """
+    allowed = [value for text_part in _all_text(facts) for value in extract_numbers(text_part)]
+    return [raw for raw, value in _find_numbers(text)
+            if not any(_close(value, fact, tolerance) for fact in allowed)]
+
+
+def verify_citations(text: str, facts: dict) -> list[str]:
+    """Problems with the citations in `text` ([] = check passed).
+
+    Spec 15.1:
+      - every cited id must be one of the retrieved notes;
+      - if evidence exists, at least one note must be cited;
+      - if there is no evidence, the text must admit it ("unknown",
+        "not supported" or "insufficient").
+    Added after the Phase 10 runs:
+      - with evidence, the text must not ALSO say "the cause is unknown"
+        (prompt v2 produced exactly that contradiction);
+      - square brackets are only for citations (v1 wrote "[evidence: []]").
+    """
+    retrieved = {str(note["note_id"]) for note in facts.get("evidence", [])}
+    cited = list(dict.fromkeys(_NOTE_ID.findall(text)))
+    lowered = text.lower()
+    problems = []
+
+    invented = [note_id for note_id in cited if note_id not in retrieved]
+    if invented:
+        problems.append(f"cites note(s) that were not retrieved: {', '.join(invented)}")
+    for inner in _BRACKETS.findall(text):
+        if not _CITATION_LIST.fullmatch(inner.strip()):
+            problems.append(f"square brackets used for something other than a citation: [{inner}]")
+
+    if retrieved:
+        if not cited:
+            problems.append("evidence was retrieved but no note is cited")
+        if "cause is unknown" in lowered:
+            problems.append("says the cause is unknown although evidence was retrieved")
+    elif not any(phrase in lowered for phrase in UNCERTAINTY_PHRASES):
+        problems.append("no evidence was retrieved, but the text does not say the cause "
+                        "is unknown or not supported")
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Deterministic template (Phase 11)
+# ---------------------------------------------------------------------------
+
+#: Last sentence of the template when there is no evidence (spec 15.2 wording).
+TEMPLATE_NO_EVIDENCE = "No relevant business evidence was found; the cause is unknown."
+
+
+def template_narrative(facts: dict) -> str:
+    """The explanation built only from the computed facts - no LLM involved.
+
+    Every number is copied from FACTS, so it passes `verify_numbers` and
+    `verify_citations` by construction (tested). Example:
+
+        "Revenue decreased by 27.1% (8.97M vs expected 12.31M) on 2025-09-07:
+         flagged as an anomaly under the configured z-score rule, severity
+         Critical (z-score 17.0). Largest contributors (shares of the change;
+         dimensions overlap): Retail (channel, 55%), West (region, 54%),
+         Product B (product, 46%). Relevant evidence: Supply problem [N-121];
+         Logistics partner issues [N-119]; Lower footfall [N-120]."
+    """
+    verb = {"decline": "decreased", "increase": "increased"}.get(facts["direction"], "changed")
+    sentences = [
+        f"{facts['kpi']} {verb} by {facts['relative_change']} ({facts['actual']} vs expected "
+        f"{facts['expected']}) on {facts['date']}: {facts['anomaly_status']}, severity "
+        f"{facts['severity']} (z-score {facts['z_score']})."
+    ]
+
+    contributors = facts.get("top_contributors", [])
+    if contributors:
+        parts = [f"{item['category']} ({item['dimension']}, {item['contribution_pct']})"
+                 for item in contributors]
+        sentences.append("Largest contributors (shares of the change; dimensions overlap): "
+                         + ", ".join(parts) + ".")
+    elif facts.get("decomposition_note"):
+        sentences.append("A segment breakdown was skipped because the total change is too "
+                         "small to attribute reliably.")
+
+    evidence = facts.get("evidence", [])
+    if evidence:
+        sentences.append("Relevant evidence: "
+                         + "; ".join(f"{note['topic']} [{note['note_id']}]" for note in evidence)
+                         + ".")
+    else:
+        sentences.append(TEMPLATE_NO_EVIDENCE)
+    return " ".join(sentences)
+
+
+# ---------------------------------------------------------------------------
+# Generation with fallback (Phase 11)
+# ---------------------------------------------------------------------------
+
+MODE_LLM = "Local LLM"
+MODE_FALLBACK = "Deterministic fallback"
+
+
+@dataclass(frozen=True)
+class NarrativeResult:
+    """What the UI shows: the text, which mode produced it, and why.
+
+    fallback_reason is "" for an accepted LLM answer. latency_ms and model are
+    filled whenever the LLM was actually called (also when its answer was
+    rejected). rejected_text keeps a rejected LLM answer for inspection.
+    """
+
+    text: str
+    mode: str
+    fallback_reason: str = ""
+    latency_ms: float | None = None
+    model: str | None = None
+    rejected_text: str = ""
+
+
+def _fallback(facts: dict, reason: str, *, latency_ms: float | None = None,
+              model: str | None = None, rejected_text: str = "") -> NarrativeResult:
+    logger.warning("Using the deterministic fallback: %s", reason)
+    return NarrativeResult(template_narrative(facts), MODE_FALLBACK, reason,
+                           latency_ms, model, rejected_text)
+
+
+def generate_narrative(facts: dict, settings: Settings) -> NarrativeResult:
+    """LLM narrative if possible and verified; otherwise the template, with the reason.
+
+    Fallback reasons (spec 15.3): LLM disabled, Ollama not reachable, request
+    timed out, model not installed, bad HTTP status / malformed reply, number
+    check failed, citation check failed. Only these specific failures are
+    caught - anything else is a bug and is allowed to surface.
+    """
+    llm = settings.llm
+    if not llm.enabled:
+        return _fallback(facts, "LLM disabled (LLM_ENABLED=false).")
+
+    status = check_ollama(settings)
+    if not status.ready:   # not reachable, no answer, or model not installed
+        return _fallback(facts, status.message)
+
+    try:
+        reply = generate_text(facts, settings)
+    except requests.ConnectionError:
+        return _fallback(facts, f"Ollama is not reachable at {llm.ollama_url}.")
+    except requests.Timeout:
+        return _fallback(facts, f"Ollama did not answer within {llm.timeout_seconds:.0f} s "
+                                "(OLLAMA_TIMEOUT_SECONDS).")
+    except LLMError as exc:
+        return _fallback(facts, exc.reason)
+
+    unsupported = verify_numbers(reply.text, facts, llm.number_tolerance)
+    if unsupported:
+        return _fallback(facts, "Number check failed: not in the facts: " + ", ".join(unsupported),
+                         latency_ms=reply.latency_ms, model=reply.model, rejected_text=reply.text)
+    problems = verify_citations(reply.text, facts)
+    if problems:
+        return _fallback(facts, "Citation check failed: " + "; ".join(problems),
+                         latency_ms=reply.latency_ms, model=reply.model, rejected_text=reply.text)
+
+    return NarrativeResult(reply.text, MODE_LLM, "", reply.latency_ms, reply.model)
+
+
 if __name__ == "__main__":  # pragma: no cover - manual smoke check
     import pandas as pd
 
@@ -330,22 +576,42 @@ if __name__ == "__main__":  # pragma: no cover - manual smoke check
     print(f"Prompt version: {PROMPT_VERSION}  |  model: {settings.llm.model}  |  "
           f"LLM enabled: {settings.llm.enabled}")
     print(f"Ollama status : {status.message}")
-    if status.available:
-        print(f"Installed     : {', '.join(status.installed_models) or 'none'}")
 
-    for label, day in (("Demo day (evidence expected)", demo_day),
-                       ("No-note anomaly (cause unknown expected)", no_note_day)):
-        facts = facts_for(day)
-        print(f"\n=== {label}: {day:%Y-%m-%d} ===")
-        print(json.dumps(facts, indent=2))
-        if not settings.llm.enabled:
-            print("LLM disabled (LLM_ENABLED=false) - skipped.")
-        elif not status.ready:
-            print("LLM not ready - skipped (Phase 11 will use the template fallback here).")
-        else:
-            try:
-                reply = generate_text(facts, settings)
-            except (requests.ConnectionError, requests.Timeout, LLMError) as exc:
-                print(f"LLM call failed: {exc}")
-            else:
-                print(f"\nLLM narrative ({reply.model}, {reply.latency_ms:.0f} ms):\n{reply.text}")
+    # 1. The fact checks on texts seen in Phase 10 (prompt v1-v3), so their
+    #    verdicts can be compared with the manual review in docs/phase_log.md.
+    demo_facts = facts_for(demo_day)
+    no_note_facts = facts_for(no_note_day)
+    phase10_texts = [
+        ("v2 demo: 'unknown' after 3 citations", demo_facts,
+         "Revenue declined by 27.1% to 8.97M [N-121] [N-119] [N-120]. The cause is unknown: "
+         "it is not supported by the available business evidence."),
+        ("v1 no-note: stray bracket, no 'unknown'", no_note_facts,
+         "Revenue increased by 7.1% to 11.40M. No evidence supports the cause of this change "
+         "[evidence: []]"),
+        ("invented number", demo_facts, "Revenue declined by 30.0% to 8.97M [N-119]."),
+    ]
+    print("\n=== Fact checks on known texts ===")
+    for label, facts, text in phase10_texts:
+        print(f"  {label:<42} numbers: {verify_numbers(text, facts) or 'ok'}  |  "
+              f"citations: {verify_citations(text, facts) or 'ok'}")
+
+    # 2. The template passes its own checks on both days.
+    print("\n=== Deterministic template ===")
+    for label, facts in (("Demo day", demo_facts), ("No-note day", no_note_facts)):
+        text = template_narrative(facts)
+        print(f"\n{label}: {text}")
+        print(f"  checks -> numbers: {verify_numbers(text, facts) or 'ok'}  |  "
+              f"citations: {verify_citations(text, facts) or 'ok'}")
+
+    # 3. The real thing: LLM if available and verified, otherwise the template.
+    print("\n=== generate_narrative (LLM + checks + fallback) ===")
+    for label, day, facts in (("Demo day", demo_day, demo_facts),
+                              ("No-note day", no_note_day, no_note_facts)):
+        result = generate_narrative(facts, settings)
+        latency = f"{result.latency_ms / 1000:.0f} s" if result.latency_ms else "-"
+        print(f"\n{label} {day:%Y-%m-%d} | mode: {result.mode} | latency: {latency}")
+        if result.fallback_reason:
+            print(f"  fallback reason: {result.fallback_reason}")
+        if result.rejected_text:
+            print(f"  rejected LLM text: {result.rejected_text}")
+        print(f"  narrative: {result.text}")

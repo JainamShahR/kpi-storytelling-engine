@@ -12,13 +12,20 @@ import requests
 from src import narrative
 from src.config import load_settings
 from src.narrative import (
+    MODE_FALLBACK,
+    MODE_LLM,
     PROMPT_VERSION,
     UNKNOWN_CAUSE_SENTENCE,
     LLMError,
     build_messages,
     check_ollama,
+    extract_numbers,
+    generate_narrative,
     generate_text,
     strip_thinking,
+    template_narrative,
+    verify_citations,
+    verify_numbers,
 )
 
 FACTS = {"kpi": "Revenue", "actual": "8.97M", "relative_change": "27.1%", "evidence": []}
@@ -140,3 +147,130 @@ def test_answer_cut_off_at_the_token_cap_is_refused(monkeypatch, default_setting
 
     with pytest.raises(LLMError, match="LLM_MAX_TOKENS=400"):
         generate_text(FACTS, default_settings)
+
+
+# ---------------------------------------------------------------------------
+# Phase 11 - fact checks, template, fallback
+# ---------------------------------------------------------------------------
+
+
+def test_extract_numbers_ignores_dates_and_note_ids():
+    """Spec test 14: dates and note ids are not numbers; units are normalised."""
+    text = ("On 2025-03-12 revenue was 7.50M, 25.0% below plan [N-012]; "
+            "1,150,000 was lost, about 757.69K per region or 8.97 million in total.")
+    # pytest.approx: 757.69 x 1,000 is not exact in floating point.
+    assert extract_numbers(text) == pytest.approx(
+        [7_500_000.0, 25.0, 1_150_000.0, 757_690.0, 8_970_000.0])
+    # Signs are ignored (the facts carry the direction separately).
+    assert extract_numbers("z = -17.0, change -57.0%") == [17.0, 57.0]
+
+
+def test_verify_numbers_catches_an_invented_number(demo_facts):
+    """Spec test 15: a number that is not in the facts is reported as written."""
+    good = "Revenue fell 27.1% to 8.97M against 12.31M, z-score 17.0; Retail explains 55%."
+    assert verify_numbers(good, demo_facts) == []
+
+    # Other spellings of the same values are accepted ("27.1 %", "8,970,000") ...
+    assert verify_numbers("Revenue fell 27.1 % to 8,970,000.", demo_facts) == []
+    # ... but an invented 30.0% or a rounded 8.9M (0.8% off) is not.
+    assert verify_numbers("Revenue fell 30.0% to 8.9M.", demo_facts) == ["30.0%", "8.9M"]
+
+
+def test_verify_citations_problems(demo_facts):
+    """Spec test 16: fake ids, missing citations and a missing 'unknown' are caught."""
+    assert verify_citations("A note reports a backlog in West [N-119].", demo_facts) == []
+
+    fake = verify_citations("A note reports a backlog [N-999].", demo_facts)
+    assert fake == ["cites note(s) that were not retrieved: N-999"]
+
+    assert verify_citations("Revenue fell sharply.", demo_facts) == [
+        "evidence was retrieved but no note is cited"]
+
+    no_evidence = {**demo_facts, "evidence": []}
+    assert verify_citations("The cause is unknown.", no_evidence) == []
+    assert verify_citations("Revenue fell; a storm hit West.", no_evidence) == [
+        "no evidence was retrieved, but the text does not say the cause is unknown "
+        "or not supported"]
+
+    # Failures seen in Phase 10: "unknown" despite citations, and a stray bracket.
+    contradiction = verify_citations(f"Backlog in West [N-119]. {UNKNOWN_CAUSE_SENTENCE}",
+                                     demo_facts)
+    assert contradiction == ["says the cause is unknown although evidence was retrieved"]
+    stray = verify_citations("Cause unknown [evidence: []]", no_evidence)
+    assert stray == ["square brackets used for something other than a citation: [evidence: []"]
+
+
+def test_template_passes_its_own_checks(demo_facts):
+    """Spec test 17: the fallback text is built from the facts, so it always verifies."""
+    no_evidence = {**demo_facts, "evidence": [], "top_contributors": [],
+                   "decomposition_note": "The total change is +1.2% of the baseline."}
+    for facts in (demo_facts, no_evidence):
+        text = template_narrative(facts)
+        assert verify_numbers(text, facts) == []
+        assert verify_citations(text, facts) == []
+
+    with_evidence = template_narrative(demo_facts)
+    assert with_evidence.startswith("Revenue decreased by 27.1% (8.97M vs expected 12.31M)")
+    assert "[N-119]" in with_evidence and "[N-120]" in with_evidence
+    assert template_narrative(no_evidence).endswith("the cause is unknown.")
+
+
+TAGS_OK = {"models": [{"name": "qwen3:8b"}]}
+GOOD_TEXT = ("Revenue fell 27.1% to 8.97M against the expected 12.31M (z-score 17.0). "
+             "A note reports a shipment backlog in West [N-119].")
+
+
+def _raise(exc):
+    def fake(*args, **kwargs):
+        raise exc
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("env", "fake_get", "fake_post", "expected_reason"),
+    [
+        ({"LLM_ENABLED": "false"}, _raise(AssertionError("must not call Ollama")), None,
+         "LLM disabled"),
+        ({}, _raise(requests.ConnectionError("refused")), None, "not reachable"),
+        ({}, lambda url, timeout: FakeResponse({"models": []}), None,
+         "Model qwen3:8b not found. Run: ollama pull qwen3:8b"),
+        ({}, None, _raise(requests.Timeout("read timed out")), "did not answer within 60 s"),
+        ({}, None, lambda url, json, timeout: FakeResponse("boom", status_code=500),
+         "HTTP 500"),
+        ({}, None, lambda url, json, timeout: FakeResponse(
+            {"message": {"content": "Revenue fell 30.0% [N-119]."}}),
+         "Number check failed: not in the facts: 30.0%"),
+        ({}, None, lambda url, json, timeout: FakeResponse(
+            {"message": {"content": "Revenue fell 27.1% [N-999]."}}),
+         "Citation check failed: cites note(s) that were not retrieved: N-999"),
+    ],
+    ids=["disabled", "unreachable", "model-missing", "timeout", "bad-status",
+         "invented-number", "fake-citation"],
+)
+def test_every_failure_falls_back_with_its_reason(
+        monkeypatch, demo_facts, env, fake_get, fake_post, expected_reason):
+    """Spec 15.3: each failure gives the template text and records why."""
+    monkeypatch.setattr(narrative.requests, "get",
+                        fake_get or (lambda url, timeout: FakeResponse(TAGS_OK)))
+    monkeypatch.setattr(narrative.requests, "post",
+                        fake_post or _raise(AssertionError("post not expected")))
+
+    result = generate_narrative(demo_facts, load_settings(env=env))
+
+    assert result.mode == MODE_FALLBACK
+    assert expected_reason in result.fallback_reason
+    assert result.text == template_narrative(demo_facts)
+
+
+def test_verified_llm_answer_is_used(monkeypatch, demo_facts, default_settings):
+    """An answer that passes both checks is shown as the Local LLM narrative."""
+    monkeypatch.setattr(narrative.requests, "get", lambda url, timeout: FakeResponse(TAGS_OK))
+    monkeypatch.setattr(narrative.requests, "post", lambda url, json, timeout: FakeResponse(
+        {"message": {"content": GOOD_TEXT}, "done_reason": "stop"}))
+
+    result = generate_narrative(demo_facts, default_settings)
+
+    assert result.mode == MODE_LLM
+    assert result.text == GOOD_TEXT
+    assert result.fallback_reason == ""
+    assert result.model == "qwen3:8b"

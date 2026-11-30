@@ -105,3 +105,41 @@ def notes_df() -> pd.DataFrame:
     columns = ["note_id", "date", "region", "product", "channel", "topic", "description",
                "anomaly_id"]
     return pd.DataFrame(rows, columns=columns)
+
+
+@pytest.fixture()
+def demo_facts() -> dict:
+    """A FACTS dict as `build_facts` produces it - the demo day, with two notes.
+
+    Values are display strings, exactly what the LLM receives. Use
+    `{**demo_facts, "evidence": []}` for the "no evidence" case.
+    """
+    return {
+        "kpi": "Revenue",
+        "level": "Company total",
+        "date": "2025-09-07",
+        "direction": "decline",
+        "actual": "8.97M",
+        "expected": "12.31M",
+        "absolute_change": "3.34M",
+        "relative_change": "27.1%",
+        "z_score": "17.0",
+        "anomaly_status": "flagged as an anomaly under the configured z-score rule",
+        "severity": "Critical",
+        "top_contributors": [
+            {"dimension": "channel", "category": "Retail", "contribution_pct": "55%",
+             "pct_change": "-37.0%"},
+            {"dimension": "region", "category": "West", "contribution_pct": "54%",
+             "pct_change": "-57.0%"},
+        ],
+        "decomposition_note": "",
+        "evidence": [
+            {"note_id": "N-119", "date": "2025-09-09", "topic": "Logistics partner issues",
+             "description": "The logistics partner serving West has a shipment backlog."},
+            {"note_id": "N-120", "date": "2025-09-09", "topic": "Lower footfall",
+             "description": "Fewer visitors in Retail stores this week."},
+        ],
+        "evidence_confidence": "Medium (0.67)",
+        "confidence_explanation": "Strong anomaly (z = -17.0), partly concentrated in "
+                                  "channel Retail (55% of the change).",
+    }
