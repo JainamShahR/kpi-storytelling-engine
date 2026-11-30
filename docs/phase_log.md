@@ -22,7 +22,7 @@ actual run - nothing is estimated. The log is updated at the end of each phase.
 | 12 | Pipeline + Streamlit dashboard | ✅ Done |
 | 13 | Complete test suite, CI green | ✅ Done |
 | 14 | Evaluation report | ✅ Done |
-| 15 | README + interview notes | ⬜ |
+| 15 | README + interview notes | ✅ Done |
 | 16 | Real-data case study (added by decision, see below) | ⬜ |
 
 ## Decisions log
@@ -1227,5 +1227,41 @@ with `--reuse-llm` after the metric fix below; 89 tests pass)
    worked?
 5. All 23 LLM answers passed the checks - so is the LLM reliable?
 
-- Commit: "feat: add evaluation harness and measured results" (hash recorded
-  at the start of Phase 15).
+- Commit `12c73bf` - "feat: add evaluation harness and measured results".
+
+---
+
+## Phase 15 - README and interview notes
+
+**Goal:** a README that a recruiter or engineer can read in two minutes, and
+interview notes that explain every part of the project (spec Sections 24 and
+26) - with only measured numbers.
+
+**Built**
+- `README.md` - rewritten from the Phase 1 stub, following spec Section 24:
+  overview, features, Mermaid architecture, tech stack, installation (incl.
+  Ollama and the CPU model advice), running, example output (real LLM
+  narrative and template from the evaluation run), evaluation tables, project
+  structure, design decisions, limitations, future improvements, data
+  disclaimer. A CI badge and three dashboard screenshots
+  (`docs/images/dashboard_*.png`).
+- `docs/interview_notes.md` - spec Section 26: a 60-90 second spoken overview,
+  the architecture, and short answers on anomaly detection, root cause,
+  TF-IDF / RAG, the LLM, the confidence score, software engineering and
+  limitations.
+
+**Key decisions**
+- Every number is copied from `reports/evaluation_results.md` or this log; the
+  README links to the full report instead of repeating every table.
+- Experiments are reported with their decision (adopted / inconclusive /
+  rejected), including the one that made things worse.
+- Limitations are stated with their measured size (e.g. precision 50%, 25 of 42
+  false positives on weekends, 5 of 16 notes missed).
+
+**Interview questions**
+1. Walk me through the project in 90 seconds.
+2. What is in your README's "limitations", and why put them there?
+3. Which number are you most proud of, and which one would you improve first?
+
+- Commit: "docs: write README and interview notes with measured results" (hash
+  recorded at the start of Phase 16).
